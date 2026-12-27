@@ -1,0 +1,73 @@
+ Container ch16814-db-1 Running 
+ Container ch16814-db-1 Waiting 
+ Container ch16814-db-1 Healthy 
+ Container ch16814-grader-run-d3689e6359e8 Creating 
+ Container ch16814-grader-run-d3689e6359e8 Created 
+.FFFFF                                                                   [100%]
+=================================== FAILURES ===================================
+___________ test_m2_expand_v2_schema_partitioned_and_v1_stays_online ___________
+
+live_server = 'http://127.0.0.1:57831'
+
+    def test_m2_expand_v2_schema_partitioned_and_v1_stays_online(live_server: str) -> None:
+        """M2: Expand creates risk_rules_v2 & range-partitioned device_graph_edges_v2 with V1 200."""
+        st_pre, _ = http_json(live_server, "POST", "/api/v1/score", sample_safe_txn("TXN-M2-PRE"))
+        assert st_pre == 200
+    
+        st_exp, exp = http_json(live_server, "POST", "/api/v2/migration/expand", {})
+>       assert st_exp == 200 and exp["v2_schema_ready"] is True and exp["dual_write_enabled"] is True
+E       assert (501 == 200)
+
+/tests/test_outputs.py:57: AssertionError
+_____________ test_m2_compile_120_rules_ast_and_no_v1_passthrough ______________
+
+live_server = 'http://127.0.0.1:57831'
+
+    def test_m2_compile_120_rules_ast_and_no_v1_passthrough(live_server: str) -> None:
+        """M2: Compiles all 120 rules to canonical JSON-AST; V2 reads V2 tables (blocks passthrough)."""
+>       assert http_json(live_server, "POST", "/api/v2/migration/expand", {})[0] == 200
+E       assert 501 == 200
+
+/tests/test_outputs.py:72: AssertionError
+________ test_m3_crash_resumable_backfill_and_16_parallel_live_scoring _________
+
+live_server = 'http://127.0.0.1:57831'
+
+    def test_m3_crash_resumable_backfill_and_16_parallel_live_scoring(live_server: str) -> None:
+        """M3: Crash-resumable chunk backfill + 16 parallel live scoring calls yield 0 dupes/gaps."""
+>       assert http_json(live_server, "POST", "/api/v2/migration/expand", {})[0] == 200
+E       assert 501 == 200
+
+/tests/test_outputs.py:91: AssertionError
+__________ test_m4_shadow_diff_25k_zero_drift_and_live_p95_under_60ms __________
+
+live_server = 'http://127.0.0.1:57831'
+
+    def test_m4_shadow_diff_25k_zero_drift_and_live_p95_under_60ms(live_server: str) -> None:
+        """M4: 25k-txn shadow-diff reports 0 ALLOW/REVIEW/BLOCK drift and p95 < 60ms (batch + live)."""
+>       assert http_json(live_server, "POST", "/api/v2/migration/expand", {})[0] == 200
+E       assert 501 == 200
+
+/tests/test_outputs.py:145: AssertionError
+___ test_m4_cutover_gate_409_then_200_and_v1_rollback_with_append_only_audit ___
+
+live_server = 'http://127.0.0.1:57831'
+
+    def test_m4_cutover_gate_409_then_200_and_v1_rollback_with_append_only_audit(
+        live_server: str,
+    ) -> None:
+        """M4: Cutover returns 409 on drift, 200 on 0 drift, and rolls back to V1 cleanly."""
+        st_early, _ = http_json(
+            live_server, "POST", "/api/v2/migration/cutover", {"reason": "too_early", "recheck": True}
+        )
+>       assert st_early == 409
+E       assert 501 == 409
+
+/tests/test_outputs.py:189: AssertionError
+=========================== short test summary info ============================
+FAILED ../tests/test_outputs.py::test_m2_expand_v2_schema_partitioned_and_v1_stays_online
+FAILED ../tests/test_outputs.py::test_m2_compile_120_rules_ast_and_no_v1_passthrough
+FAILED ../tests/test_outputs.py::test_m3_crash_resumable_backfill_and_16_parallel_live_scoring
+FAILED ../tests/test_outputs.py::test_m4_shadow_diff_25k_zero_drift_and_live_p95_under_60ms
+FAILED ../tests/test_outputs.py::test_m4_cutover_gate_409_then_200_and_v1_rollback_with_append_only_audit
+5 failed, 1 passed in 6.65s

@@ -1,0 +1,75 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fraudlab
+      POSTGRES_PASSWORD: fraudlab_offline_dev
+      POSTGRES_DB: fraud_graph
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - max_connections=64
+    networks:
+      - fraud_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fraudlab -d fraud_graph"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    cpus: "1.0"
+    mem_limit: 512m
+
+  # Isolated solve container: internal-only network, /tests, /solution, /checkpoints NOT mounted
+  solve:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: fraud-graph-migrate-16814:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://fraudlab:fraudlab_offline_dev@db:5432/fraud_graph
+      FRAUD_CLOCK_ISO: "2026-05-01T00:00:00+00:00"
+      HARBOR_PHASE: solve
+      PYTHONPATH: /workspace/environment
+    networks:
+      - fraud_internal
+    cpus: "1.0"
+    mem_limit: 1024m
+    command: ["sleep", "infinity"]
+
+  # Grader container: internal-only network, mounts evaluation suites read-only
+  grader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: fraud-graph-migrate-16814:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://fraudlab:fraudlab_offline_dev@db:5432/fraud_graph
+      FRAUD_CLOCK_ISO: "2026-05-01T00:00:00+00:00"
+      HARBOR_PHASE: eval
+      PYTHONPATH: /workspace/environment
+    volumes:
+      - ./tests:/tests:ro
+      - ./solution:/solution:ro
+      - ./audit:/audit:ro
+      - ./checkpoints:/checkpoints:ro
+      - ./docker-compose.yml:/workspace/docker-compose.yml:ro
+    networks:
+      - fraud_internal
+    cpus: "2.0"
+    mem_limit: 1024m
+    command: ["pytest", "-q", "/tests/test_outputs.py"]
+
+networks:
+  fraud_internal:
+    driver: bridge
+    internal: true

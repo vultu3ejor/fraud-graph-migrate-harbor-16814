@@ -1,0 +1,20 @@
+HARBOR COMPLIANCE SCAN REPORT
+=============================
+Target: /root/wave2_builds/16814/fraud_graph_migrate_harbor_16814
+Status: PASS
+Components Scanned: 10
+Blocked License Violations: 0
+Weak Copyleft Warnings: 0
+Unknown / Unresolved Licenses: 0
+Secret / PII Findings: 0
+Suppressed Synthetic PII Matches: 0
+
+[License Violations]
+  None
+
+[Secret & PII Findings]
+  None
+
+[Ecosystem Summary]
+  python: 8
+  repository: 2

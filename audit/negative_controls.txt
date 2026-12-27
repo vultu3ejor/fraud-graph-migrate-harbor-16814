@@ -1,0 +1,35 @@
+ Container ch16814-db-1 Running 
+ Container ch16814-db-1 Waiting 
+ Container ch16814-db-1 Healthy 
+ Container ch16814-grader-run-1002d3861958 Creating 
+ Container ch16814-grader-run-1002d3861958 Created 
+=== Negative Control 1: v1_passthrough ===
+exit_code=1 (expected non-zero)
+F
+=================================== FAILURES ===================================
+_____________ test_m2_compile_120_rules_ast_and_no_v1_passthrough ______________
+/tests/test_outputs.py:86: in test_m2_compile_120_rules_ast_and_no_v1_passthrough
+    assert r_v2["decision"] == "BLOCK" and "R001" in r_v2["matched_rules"]
+E   AssertionError: assert ('ALLOW' == 'BLOCK'
+E     
+E     - BLOCK
+E     + ALLOW)
+=========================== short test summary info ============================
+FAILED ../tests/test_outputs.py::test_m2_compile_120_rules_ast_and_no_v1_passthrough
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 5 deselected in 3.54s
+
+=== Negative Control 2: drop_rule ===
+exit_code=1 (expected non-zero)
+F
+=================================== FAILURES ===================================
+_____________ test_m2_compile_120_rules_ast_and_no_v1_passthrough ______________
+/tests/test_outputs.py:76: in test_m2_compile_120_rules_ast_and_no_v1_passthrough
+    assert cmp_res["compiled_count"] == 120
+E   assert 119 == 120
+=========================== short test summary info ============================
+FAILED ../tests/test_outputs.py::test_m2_compile_120_rules_ast_and_no_v1_passthrough
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 4 deselected in 2.44s
+
+Negative Controls Summary: 2/2 cheats rejected

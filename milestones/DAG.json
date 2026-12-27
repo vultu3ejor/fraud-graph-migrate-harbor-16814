@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "task_id": "fraud_graph_migrate_harbor_16814",
+  "description": "Zero-downtime V1-to-V2 migration DAG across V1 baseline seeding (m1), V2 JSON-AST schema expansion and 120-rule compiler (m2), crash-resumable dual-write partitioned backfill (m3), and 25k-txn 0-drift shadow parity plus gated cutover and V1 rollback (m4).",
+  "milestones": [
+    {
+      "id": "m1",
+      "title": "V1 Live CSV-DSL Engine, Flat Device Events & Seed=416814",
+      "depends_on": [],
+      "checkpoint_dir": "checkpoints/m1",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Seed=416814 deterministically populates 120 rules (114 enabled, 6 disabled), 30,000 device events, and 25,000 wallet txns",
+        "Live POST /api/v1/score returns HTTP 200 with deterministic V1 decisions while M2-M4 stubs remain unimplemented"
+      ]
+    },
+    {
+      "id": "m2",
+      "title": "V2 Schema Expansion, Range-Partitioned Edges & 120-Rule AST Compiler",
+      "depends_on": ["m1"],
+      "checkpoint_dir": "checkpoints/m2",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "risk_rules_v2 and range-partitioned device_graph_edges_v2 (7 partitions) expand online without interrupting POST /api/v1/score (200)",
+        "All 120 CSV-DSL rules compile to canonical JSON-AST with SHA-256 ast_hash; V2 reads V2 tables without V1 passthrough"
+      ]
+    },
+    {
+      "id": "m3",
+      "title": "Crash-Resumable Cursor-Checkpointed Backfill & 16-Way Dual-Write Concurrency",
+      "depends_on": ["m1", "m2"],
+      "checkpoint_dir": "checkpoints/m3",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Cursor-checkpointed chunk backfill survives mid-run worker crash (HTTP 503) and resumes to COMPLETED",
+        "16 parallel live POST /api/v1/score callers plus resumed backfill yield 0 duplicate edges and 0 missing edges across partitions"
+      ]
+    },
+    {
+      "id": "m4",
+      "title": "25k-Txn 0-Drift Shadow Diff, Gated Cutover (409->200) & Reversible V1 Rollback",
+      "depends_on": ["m2", "m3"],
+      "checkpoint_dir": "checkpoints/m4",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "GET /api/v2/migration/shadow-diff evaluates 25,000 txns with 0 ALLOW/REVIEW/BLOCK divergence and p95 < 60ms",
+        "POST /api/v2/migration/cutover returns 409 on false-negative drift and 200 on 0 drift; POST /api/v2/migration/rollback reverts to V1 with append-only audit rows"
+      ]
+    }
+  ]
+}

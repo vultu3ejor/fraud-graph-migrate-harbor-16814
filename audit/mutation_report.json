@@ -1,0 +1,280 @@
+{
+  "mutants": [
+    {
+      "description": "Remove declarative RANGE partitioning from device_graph_edges_v2",
+      "diff": "--- a/app/v2_schema.py\n+++ b/app/v2_schema.py\n@@ -49,3 +49,3 @@\n     PRIMARY KEY (event_ts, event_key)\n-) PARTITION BY RANGE (event_ts);\n+);\n CREATE INDEX IF NOT EXISTS idx_edges_v2_device_acct",
+      "duration_ms": 3962.49,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m2_expand_v2_schema_partitioned_and_v1_stays_online",
+      "exit_code": 1,
+      "file": "app/v2_schema.py",
+      "module": "v2_schema",
+      "mutant_id": "M01",
+      "status": "KILLED"
+    },
+    {
+      "description": "Leave dual_write_enabled=FALSE when expanding V2 schema",
+      "diff": "--- a/app/v2_schema.py\n+++ b/app/v2_schema.py\n@@ -119,3 +119,3 @@\n             SET v2_schema_ready = TRUE,\n-                dual_write_enabled = TRUE,\n+                dual_write_enabled = FALSE,\n                 updated_at = %s",
+      "duration_ms": 4486.99,
+      "evidence_line": "/tests/db_checks.py:87: AssertionError",
+      "exit_code": 1,
+      "file": "app/v2_schema.py",
+      "module": "v2_schema",
+      "mutant_id": "M02",
+      "status": "KILLED"
+    },
+    {
+      "description": "Skip recording EXPAND_V2 audit row during schema expansion",
+      "diff": "--- a/app/v2_schema.py\n+++ b/app/v2_schema.py\n@@ -125,3 +125,3 @@\n         )\n-        if not already_ready:\n+        if False:\n             cur.execute(",
+      "duration_ms": 4461.24,
+      "evidence_line": "/tests/db_checks.py:90: AssertionError",
+      "exit_code": 1,
+      "file": "app/v2_schema.py",
+      "module": "v2_schema",
+      "mutant_id": "M03",
+      "status": "KILLED"
+    },
+    {
+      "description": "Remove ON CONFLICT deduplication from live dual_write_edge",
+      "diff": "--- a/app/v2_schema.py\n+++ b/app/v2_schema.py\n@@ -168,3 +168,2 @@\n             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)\n-            ON CONFLICT (event_ts, event_key) DO NOTHING\n             RETURNING edge_id",
+      "duration_ms": 4168.62,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m2_expand_v2_schema_partitioned_and_v1_stays_online",
+      "exit_code": 1,
+      "file": "app/v2_schema.py",
+      "module": "v2_schema",
+      "mutant_id": "M04",
+      "status": "KILLED"
+    },
+    {
+      "description": "Passthrough V2 graph lookup to V1 flat device_events_v1 table",
+      "diff": "--- a/app/v2_schema.py\n+++ b/app/v2_schema.py\n@@ -198,3 +198,3 @@\n                 COUNT(DISTINCT account_id) FILTER (WHERE risk_flag OR edge_weight >= 50)\n-            FROM device_graph_edges_v2\n+            FROM device_events_v1\n             WHERE device_id = %s",
+      "duration_ms": 4539.43,
+      "evidence_line": "/tests/db_checks.py:143: AssertionError",
+      "exit_code": 1,
+      "file": "app/v2_schema.py",
+      "module": "v2_schema",
+      "mutant_id": "M05",
+      "status": "KILLED"
+    },
+    {
+      "description": "Corrupt high-risk edge_weight threshold in fetch_v2_graph_features_single",
+      "diff": "--- a/app/v2_schema.py\n+++ b/app/v2_schema.py\n@@ -197,3 +197,3 @@\n                 COUNT(DISTINCT account_id),\n-                COUNT(DISTINCT account_id) FILTER (WHERE risk_flag OR edge_weight >= 50)\n+                COUNT(DISTINCT account_id) FILTER (WHERE risk_flag AND edge_weight >= 99)\n             FROM device_graph_edges_v2",
+      "duration_ms": 4254.69,
+      "evidence_line": "/tests/db_checks.py:144: AssertionError",
+      "exit_code": 1,
+      "file": "app/v2_schema.py",
+      "module": "v2_schema",
+      "mutant_id": "M06",
+      "status": "KILLED"
+    },
+    {
+      "description": "Drop unary NOT AST node when compiling NOT: predicates",
+      "diff": "--- a/app/rule_compiler.py\n+++ b/app/rule_compiler.py\n@@ -62,3 +62,3 @@\n     if match.group(\"neg\"):\n-        return {\"op\": \"NOT\", \"child\": cmp_node}\n+        return cmp_node\n     return cmp_node",
+      "duration_ms": 4193.38,
+      "evidence_line": "/tests/db_checks.py:118: AssertionError",
+      "exit_code": 1,
+      "file": "app/rule_compiler.py",
+      "module": "rule_compiler",
+      "mutant_id": "M07",
+      "status": "KILLED"
+    },
+    {
+      "description": "Compile comma-separated AND terms into OR node",
+      "diff": "--- a/app/rule_compiler.py\n+++ b/app/rule_compiler.py\n@@ -81,3 +81,3 @@\n         else:\n-            compiled_clauses.append({\"op\": \"AND\", \"children\": atoms})\n+            compiled_clauses.append({\"op\": \"OR\", \"children\": atoms})\n ",
+      "duration_ms": 4412.12,
+      "evidence_line": "/tests/db_checks.py:118: AssertionError",
+      "exit_code": 1,
+      "file": "app/rule_compiler.py",
+      "module": "rule_compiler",
+      "mutant_id": "M08",
+      "status": "KILLED"
+    },
+    {
+      "description": "Compile semicolon-separated OR clauses into AND node",
+      "diff": "--- a/app/rule_compiler.py\n+++ b/app/rule_compiler.py\n@@ -85,3 +85,3 @@\n         return compiled_clauses[0]\n-    return {\"op\": \"OR\", \"children\": compiled_clauses}\n+    return {\"op\": \"AND\", \"children\": compiled_clauses}\n ",
+      "duration_ms": 4329.4,
+      "evidence_line": "/tests/db_checks.py:118: AssertionError",
+      "exit_code": 1,
+      "file": "app/rule_compiler.py",
+      "module": "rule_compiler",
+      "mutant_id": "M09",
+      "status": "KILLED"
+    },
+    {
+      "description": "Drop disabled rules during compile_all_rules (breaks 120/120 migration)",
+      "diff": "--- a/app/rule_compiler.py\n+++ b/app/rule_compiler.py\n@@ -104,2 +104,4 @@\n         for rule in v1_rules:\n+            if not rule.enabled:\n+                continue\n             ast_node = compile_csv_to_ast(rule.predicate_csv)",
+      "duration_ms": 4265.81,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m2_compile_120_rules_ast_and_no_v1_passthrough",
+      "exit_code": 1,
+      "file": "app/rule_compiler.py",
+      "module": "rule_compiler",
+      "mutant_id": "M10",
+      "status": "KILLED"
+    },
+    {
+      "description": "Corrupt canonical SHA-256 ast_hash calculation",
+      "diff": "--- a/app/rule_compiler.py\n+++ b/app/rule_compiler.py\n@@ -90,3 +90,3 @@\n     canonical = json.dumps(ast_node, sort_keys=True, separators=(\",\", \":\"))\n-    return hashlib.sha256(canonical.encode(\"utf-8\")).hexdigest()\n+    return hashlib.sha256((canonical + \"corrupt\").encode(\"utf-8\")).hexdigest()\n ",
+      "duration_ms": 4218.31,
+      "evidence_line": "/tests/db_checks.py:116: AssertionError",
+      "exit_code": 1,
+      "file": "app/rule_compiler.py",
+      "module": "rule_compiler",
+      "mutant_id": "M11",
+      "status": "KILLED"
+    },
+    {
+      "description": "Invert NOT evaluation semantics in evaluate_ast",
+      "diff": "--- a/app/rule_compiler.py\n+++ b/app/rule_compiler.py\n@@ -160,3 +160,3 @@\n     if op == \"NOT\":\n-        return not evaluate_ast(ast_node[\"child\"], features)\n+        return evaluate_ast(ast_node[\"child\"], features)\n     if op == \"AND\":",
+      "duration_ms": 4284.42,
+      "evidence_line": "/tests/db_checks.py:118: AssertionError",
+      "exit_code": 1,
+      "file": "app/rule_compiler.py",
+      "module": "rule_compiler",
+      "mutant_id": "M12",
+      "status": "KILLED"
+    },
+    {
+      "description": "Execute disabled legacy rules during V2 25k shadow-diff scoring",
+      "diff": "--- a/app/shadow_diff.py\n+++ b/app/shadow_diff.py\n@@ -77,3 +77,3 @@\n         for r in load_v2_rules(conn)\n-        if r.enabled\n+        if True\n     ]",
+      "duration_ms": 10957.24,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m4_shadow_diff_25k_zero_drift_and_live_p95_under_60ms",
+      "exit_code": 1,
+      "file": "app/shadow_diff.py",
+      "module": "shadow_diff",
+      "mutant_id": "M13",
+      "status": "KILLED"
+    },
+    {
+      "description": "Invert ALLOW/BLOCK severity ordering so false negatives are misclassified",
+      "diff": "--- a/app/shadow_diff.py\n+++ b/app/shadow_diff.py\n@@ -20,3 +20,3 @@\n \n-DECISION_SEVERITY: dict[str, int] = {\"ALLOW\": 0, \"REVIEW\": 1, \"BLOCK\": 2}\n+DECISION_SEVERITY: dict[str, int] = {\"ALLOW\": 2, \"REVIEW\": 1, \"BLOCK\": 0}\n ",
+      "duration_ms": 10744.37,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m4_cutover_gate_409_then_200_and_v1_rollback_with_append_only_audit",
+      "exit_code": 1,
+      "file": "app/shadow_diff.py",
+      "module": "shadow_diff",
+      "mutant_id": "M14",
+      "status": "KILLED"
+    },
+    {
+      "description": "Remove ON CONFLICT DO NOTHING from unnest chunked backfill insert",
+      "diff": "--- a/app/graph_backfill.py\n+++ b/app/graph_backfill.py\n@@ -61,3 +61,2 @@\n         )\n-        ON CONFLICT (event_ts, event_key) DO NOTHING\n         RETURNING edge_id",
+      "duration_ms": 9477.36,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m3_crash_resumable_backfill_and_16_parallel_live_scoring",
+      "exit_code": 1,
+      "file": "app/graph_backfill.py",
+      "module": "graph_backfill",
+      "mutant_id": "M15",
+      "status": "KILLED"
+    },
+    {
+      "description": "Persist 0 instead of last_event_id cursor into backfill_checkpoints",
+      "diff": "--- a/app/graph_backfill.py\n+++ b/app/graph_backfill.py\n@@ -170,3 +170,3 @@\n                 (\n-                    last_event_id,\n+                    0,\n                     rows_processed,",
+      "duration_ms": 6824.56,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m3_crash_resumable_backfill_and_16_parallel_live_scoring",
+      "exit_code": 1,
+      "file": "app/graph_backfill.py",
+      "module": "graph_backfill",
+      "mutant_id": "M16",
+      "status": "KILLED"
+    },
+    {
+      "description": "Suppress simulated mid-run BackfillCrashError checkpoint interruption",
+      "diff": "--- a/app/graph_backfill.py\n+++ b/app/graph_backfill.py\n@@ -180,3 +180,3 @@\n \n-            if crash_after_chunks is not None and chunks_this_call >= crash_after_chunks:\n+            if False and chunks_this_call >= (crash_after_chunks or 0):\n                 cur.execute(",
+      "duration_ms": 10235.76,
+      "evidence_line": "/tests/test_outputs.py:113: AssertionError: Expected 503 simulated crash, got 200: {'job_id': 'job_crash_resume', 'status': 'COMPLETED', 'last_event_id': 30062, 'rows_processed': 30048, 'rows_inserted': 30000, 'chunks_completed': 31, 'v1_co",
+      "exit_code": 1,
+      "file": "app/graph_backfill.py",
+      "module": "graph_backfill",
+      "mutant_id": "M17",
+      "status": "KILLED"
+    },
+    {
+      "description": "Leave backfill_checkpoints status stuck in RUNNING after final chunk",
+      "diff": "--- a/app/graph_backfill.py\n+++ b/app/graph_backfill.py\n@@ -127,3 +127,3 @@\n                 cur.execute(\n-                    \"UPDATE backfill_checkpoints SET status = 'COMPLETED', updated_at = %s \"\n+                    \"UPDATE backfill_checkpoints SET status = 'RUNNING', updated_at = %s \"\n                     \"WHERE job_id = %s\",",
+      "duration_ms": 10712.82,
+      "evidence_line": "/tests/test_outputs.py:137: AssertionError: assert (200 == 200 and 'RUNNING' == 'COMPLETED'",
+      "exit_code": 1,
+      "file": "app/graph_backfill.py",
+      "module": "graph_backfill",
+      "mutant_id": "M18",
+      "status": "KILLED"
+    },
+    {
+      "description": "Skip BACKFILL_COMPLETE audit entry upon completion",
+      "diff": "--- a/app/graph_backfill.py\n+++ b/app/graph_backfill.py\n@@ -136,3 +136,3 @@\n                     ) VALUES (\n-                        'BACKFILL_COMPLETE', 'v1', 'v1', 'checkpointed_backfill_completed',\n+                        'BACKFILL_SKIPPED', 'v1', 'v1', 'checkpointed_backfill_completed',\n                         %s::jsonb, %s",
+      "duration_ms": 10320.23,
+      "evidence_line": "/tests/db_checks.py:180: AssertionError: Missing BACKFILL_COMPLETE audit entry",
+      "exit_code": 1,
+      "file": "app/graph_backfill.py",
+      "module": "graph_backfill",
+      "mutant_id": "M19",
+      "status": "KILLED"
+    },
+    {
+      "description": "Bypass false_negatives > 0 and decision_divergences > 0 guard in cutover",
+      "diff": "--- a/app/cutover_gate.py\n+++ b/app/cutover_gate.py\n@@ -139,5 +139,5 @@\n         block_reason: str | None = None\n-        if shadow[\"false_negatives\"] > 0:\n+        if shadow[\"false_negatives\"] > 999999:\n             block_reason = \"false_negative_drift_detected\"\n-        elif shadow[\"decision_divergences\"] > 0:\n+        elif shadow[\"decision_divergences\"] > 999999:\n             block_reason = \"decision_divergence_detected\"",
+      "duration_ms": 10788.15,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m4_cutover_gate_409_then_200_and_v1_rollback_with_append_only_audit",
+      "exit_code": 1,
+      "file": "app/cutover_gate.py",
+      "module": "cutover_gate",
+      "mutant_id": "M20",
+      "status": "KILLED"
+    },
+    {
+      "description": "Allow cutover before V2 schema is expanded",
+      "diff": "--- a/app/cutover_gate.py\n+++ b/app/cutover_gate.py\n@@ -112,3 +112,3 @@\n \n-        if not v2_ready:\n+        if False and not v2_ready:\n             _block_cutover(",
+      "duration_ms": 4147.28,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m4_cutover_gate_409_then_200_and_v1_rollback_with_append_only_audit",
+      "exit_code": 1,
+      "file": "app/cutover_gate.py",
+      "module": "cutover_gate",
+      "mutant_id": "M21",
+      "status": "KILLED"
+    },
+    {
+      "description": "Skip appending CUTOVER_BLOCKED audit row when rejecting drift",
+      "diff": "--- a/app/cutover_gate.py\n+++ b/app/cutover_gate.py\n@@ -82,3 +82,3 @@\n         cur,\n-        action=\"CUTOVER_BLOCKED\",\n+        action=\"NOOP_BLOCKED\",\n         from_engine=active_engine,",
+      "duration_ms": 13689.04,
+      "evidence_line": "/tests/test_outputs.py:255: AssertionError: assert 0 >= 2",
+      "exit_code": 1,
+      "file": "app/cutover_gate.py",
+      "module": "cutover_gate",
+      "mutant_id": "M22",
+      "status": "KILLED"
+    },
+    {
+      "description": "Forget to flip migration_state.active_engine to v2 on clean cutover",
+      "diff": "--- a/app/cutover_gate.py\n+++ b/app/cutover_gate.py\n@@ -157,3 +157,3 @@\n         cur.execute(\n-            \"UPDATE migration_state SET active_engine = 'v2', updated_at = %s WHERE state_id = 1\",\n+            \"UPDATE migration_state SET active_engine = 'v1', updated_at = %s WHERE state_id = 1\",\n             (now,),",
+      "duration_ms": 13594.14,
+      "evidence_line": "/tests/test_outputs.py:233: AssertionError: assert (200 == 200 and 'v1' == 'v2'",
+      "exit_code": 1,
+      "file": "app/cutover_gate.py",
+      "module": "cutover_gate",
+      "mutant_id": "M23",
+      "status": "KILLED"
+    },
+    {
+      "description": "Disable dual_write_enabled during rollback_to_v1",
+      "diff": "--- a/app/cutover_gate.py\n+++ b/app/cutover_gate.py\n@@ -201,3 +201,3 @@\n         cur.execute(\n-            \"UPDATE migration_state SET active_engine = 'v1', dual_write_enabled = TRUE, \"\n+            \"UPDATE migration_state SET active_engine = 'v1', dual_write_enabled = FALSE, \"\n             \"updated_at = %s WHERE state_id = 1\",",
+      "duration_ms": 9021.95,
+      "evidence_line": "/tests/test_outputs.py:241: AssertionError: assert (200 == 200 and 'v1' == 'v1'",
+      "exit_code": 1,
+      "file": "app/cutover_gate.py",
+      "module": "cutover_gate",
+      "mutant_id": "M24",
+      "status": "KILLED"
+    }
+  ],
+  "schema_version": "1.0",
+  "status": "PASS",
+  "summary": {
+    "budget_seconds": 120.0,
+    "elapsed_seconds": 96.13,
+    "kill_rate": 1.0,
+    "killed": 24,
+    "min_kill_rate": 0.9,
+    "survived": 0,
+    "total_mutants": 24
+  },
+  "task_id": "fraud_graph_migrate_harbor_16814"
+}

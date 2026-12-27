@@ -1,0 +1,1242 @@
+--- a/environment/app/cutover_gate.py	2026-12-27 10:20:52.380682641 +0800
++++ b/environment/app/cutover_gate.py	2026-12-27 11:07:30.506273993 +0800
+@@ -3,8 +3,15 @@
+ 
+ from __future__ import annotations
+ 
++import json
+ from typing import Any
+ 
++from app.clock import get_clock
++from app.graph_backfill import verify_edge_parity
++from app.rule_compiler import run_shadow_diff
++
++MAX_V2_P95_MS = 60.0
++
+ 
+ class CutoverBlockedError(RuntimeError):
+     """Raised when cutover preconditions fail (drift > 0, latency breach, incomplete migration)."""
+@@ -15,24 +22,230 @@
+         self.details = details
+ 
+ 
++def _append_audit(
++    cur: Any,
++    *,
++    action: str,
++    from_engine: str,
++    to_engine: str,
++    reason: str,
++    metadata: dict[str, Any],
++    created_at: Any,
++) -> int:
++    cur.execute(
++        """
++        INSERT INTO migration_audit_log (
++            action, from_engine, to_engine, reason, metadata_json, created_at
++        ) VALUES (%s, %s, %s, %s, %s::jsonb, %s)
++        RETURNING audit_id
++        """,
++        (action, from_engine, to_engine, reason, json.dumps(metadata), created_at),
++    )
++    return int(cur.fetchone()[0])
++
++
++def _load_shadow_run(conn: Any, run_id: int) -> dict[str, Any] | None:
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            SELECT run_id, total_txns, decision_divergences, false_negatives,
++                   false_positives, score_divergences, matched_rules_divergences,
++                   v2_p50_ms, v2_p95_ms, v2_p99_ms
++            FROM shadow_diff_runs WHERE run_id = %s
++            """,
++            (run_id,),
++        )
++        r = cur.fetchone()
++        if r is None:
++            return None
++        return {
++            "run_id": int(r[0]),
++            "total_txns": int(r[1]),
++            "decision_divergences": int(r[2]),
++            "false_negatives": int(r[3]),
++            "false_positives": int(r[4]),
++            "score_divergences": int(r[5]),
++            "matched_rules_divergences": int(r[6]),
++            "v2_p50_ms": float(r[7]),
++            "v2_p95_ms": float(r[8]),
++            "v2_p99_ms": float(r[9]),
++        }
++    finally:
++        cur.close()
++
++
++def _block_cutover(
++    conn: Any, cur: Any, active_engine: str, reason: str, details: dict[str, Any], now: Any
++) -> None:
++    audit_id = _append_audit(
++        cur,
++        action="CUTOVER_BLOCKED",
++        from_engine=active_engine,
++        to_engine="v2",
++        reason=reason,
++        metadata=details,
++        created_at=now,
++    )
++    details["audit_id"] = audit_id
++    conn.commit()
++    raise CutoverBlockedError(reason, details)
++
++
+ def attempt_cutover(
+     conn: Any, *, reason: str = "verified_zero_drift", recheck: bool = True
+ ) -> dict[str, Any]:
+-    """Atomically verify schema, rule count, backfill parity, and 0-drift shadow parity.
+-
+-    If false_negatives > 0, decision_divergences > 0, or v2_p95_ms >= 60.0:
+-    append a CUTOVER_BLOCKED row to migration_audit_log, keep active_engine='v1', and raise
+-    CutoverBlockedError (mapped to HTTP 409 by risk_api).
+-    Otherwise flip active_engine='v2', append CUTOVER_V2 audit row, and return status dict.
+-    """
+-    raise NotImplementedError("M4: attempt_cutover is not yet implemented")
++    """Atomically verify schema, rule count, backfill parity, and 0-drift shadow parity."""
++    now = get_clock().now()
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            SELECT active_engine, v2_schema_ready, last_shadow_run_id
++            FROM migration_state WHERE state_id = 1 FOR UPDATE
++            """
++        )
++        state = cur.fetchone()
++        active_engine = state[0] if state else "v1"
++        v2_ready = bool(state[1]) if state else False
++        last_run_id = state[2] if state else None
++
++        if not v2_ready:
++            _block_cutover(
++                conn, cur, active_engine, "v2_schema_not_ready", {"v2_schema_ready": False}, now
++            )
++
++        cur.execute("SELECT COUNT(*) FROM risk_rules_v1")
++        v1_cnt = int(cur.fetchone()[0])
++        cur.execute("SELECT COUNT(*) FROM risk_rules_v2")
++        v2_cnt = int(cur.fetchone()[0])
++        parity = verify_edge_parity(conn)
++
++        if v2_cnt != v1_cnt or v1_cnt == 0 or not parity["parity_ok"]:
++            _block_cutover(
++                conn,
++                cur,
++                active_engine,
++                "incomplete_rules_or_backfill",
++                {"v1_rule_count": v1_cnt, "v2_rule_count": v2_cnt, **parity},
++                now,
++            )
++
++        if recheck or last_run_id is None:
++            shadow = run_shadow_diff(conn, commit=False)
++        else:
++            shadow = _load_shadow_run(conn, int(last_run_id)) or run_shadow_diff(conn, commit=False)
++
++        block_reason: str | None = None
++        if shadow["false_negatives"] > 0:
++            block_reason = "false_negative_drift_detected"
++        elif shadow["decision_divergences"] > 0:
++            block_reason = "decision_divergence_detected"
++        elif shadow["v2_p95_ms"] >= MAX_V2_P95_MS:
++            block_reason = "v2_p95_latency_exceeded"
++
++        if block_reason is not None:
++            details = {
++                "shadow_run_id": shadow["run_id"],
++                "false_negatives": shadow["false_negatives"],
++                "false_positives": shadow["false_positives"],
++                "decision_divergences": shadow["decision_divergences"],
++                "v2_p95_ms": shadow["v2_p95_ms"],
++            }
++            _block_cutover(conn, cur, active_engine, block_reason, details, now)
++
++        cur.execute(
++            "UPDATE migration_state SET active_engine = 'v2', updated_at = %s WHERE state_id = 1",
++            (now,),
++        )
++        audit_id = _append_audit(
++            cur,
++            action="CUTOVER_V2",
++            from_engine=active_engine,
++            to_engine="v2",
++            reason=reason,
++            metadata={
++                "shadow_run_id": shadow["run_id"],
++                "total_txns": shadow["total_txns"],
++                "v2_p95_ms": shadow["v2_p95_ms"],
++            },
++            created_at=now,
++        )
++    finally:
++        cur.close()
++    conn.commit()
++    return {
++        "status": "cutover_complete",
++        "active_engine": "v2",
++        "audit_id": audit_id,
++        "shadow_run_id": shadow["run_id"],
++        "false_negatives": 0,
++        "decision_divergences": 0,
++        "v2_p95_ms": shadow["v2_p95_ms"],
++    }
+ 
+ 
+ def rollback_to_v1(conn: Any, *, reason: str = "operator_rollback") -> dict[str, Any]:
+-    """Revert active_engine to 'v1' while preserving dual-write and appending ROLLBACK_V1 audit."""
+-    raise NotImplementedError("M4: rollback_to_v1 is not yet implemented")
++    """Revert active_engine to 'v1' while keeping dual-write active and appending audit row."""
++    now = get_clock().now()
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            "SELECT active_engine, dual_write_enabled FROM migration_state "
++            "WHERE state_id = 1 FOR UPDATE"
++        )
++        row = cur.fetchone()
++        prev_engine = row[0] if row else "v1"
++        dual_write = bool(row[1]) if row else True
++
++        cur.execute(
++            "UPDATE migration_state SET active_engine = 'v1', dual_write_enabled = TRUE, "
++            "updated_at = %s WHERE state_id = 1",
++            (now,),
++        )
++        audit_id = _append_audit(
++            cur,
++            action="ROLLBACK_V1",
++            from_engine=prev_engine,
++            to_engine="v1",
++            reason=reason,
++            metadata={"dual_write_preserved": dual_write},
++            created_at=now,
++        )
++    finally:
++        cur.close()
++    conn.commit()
++    return {
++        "status": "rolled_back",
++        "active_engine": "v1",
++        "dual_write_enabled": True,
++        "audit_id": audit_id,
++    }
+ 
+ 
+ def list_migration_audit(conn: Any) -> list[dict[str, Any]]:
+     """Return append-only migration_audit_log rows ordered by audit_id ASC."""
+-    raise NotImplementedError("M4: list_migration_audit is not yet implemented")
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            "SELECT audit_id, action, from_engine, to_engine, reason, metadata_json, created_at "
++            "FROM migration_audit_log ORDER BY audit_id ASC"
++        )
++        rows = []
++        for row in cur.fetchall():
++            meta = json.loads(row[5]) if isinstance(row[5], str) else row[5]
++            ts_str = row[6].isoformat() if hasattr(row[6], "isoformat") else str(row[6])
++            rows.append(
++                {
++                    "audit_id": int(row[0]),
++                    "action": row[1],
++                    "from_engine": row[2],
++                    "to_engine": row[3],
++                    "reason": row[4],
++                    "metadata_json": meta,
++                    "created_at": ts_str,
++                }
++            )
++        return rows
++    finally:
++        cur.close()
+--- a/environment/app/graph_backfill.py	2026-12-27 10:20:52.368682536 +0800
++++ b/environment/app/graph_backfill.py	2026-12-27 11:06:12.437564374 +0800
+@@ -1,15 +1,72 @@
+ # SPDX-License-Identifier: MIT
+-"""Crash-resumable cursor-checkpointed backfill from device_events_v1 to device_graph_edges_v2."""
++"""Crash-resumable cursor-checkpointed backfill via PostgreSQL array unnest batches."""
+ 
+ from __future__ import annotations
+ 
++import json
+ from typing import Any
+ 
++from app.clock import get_clock
++
+ 
+ class BackfillCrashError(RuntimeError):
+     """Deterministic simulated worker crash raised after committing a checkpointed chunk."""
+ 
+ 
++def verify_edge_parity(conn: Any) -> dict[str, Any]:
++    """Verify V2 partitioned graph contains every V1 event_key with zero duplicate keys."""
++    cur = conn.cursor()
++    try:
++        cur.execute("SELECT COUNT(*) FROM device_events_v1")
++        v1_count = int(cur.fetchone()[0])
++        cur.execute("SELECT COUNT(*), COUNT(DISTINCT event_key) FROM device_graph_edges_v2")
++        v2_count, v2_distinct = (int(x) for x in cur.fetchone())
++        cur.execute(
++            """
++            SELECT COUNT(*)
++            FROM device_events_v1 e
++            WHERE NOT EXISTS (
++                SELECT 1
++                FROM device_graph_edges_v2 v
++                WHERE v.event_key = e.event_key AND v.event_ts = e.event_ts
++            )
++            """
++        )
++        missing_count = int(cur.fetchone()[0])
++    finally:
++        cur.close()
++    dup_count = v2_count - v2_distinct
++    return {
++        "v1_count": v1_count,
++        "v2_count": v2_count,
++        "v2_distinct_keys": v2_distinct,
++        "duplicate_count": dup_count,
++        "missing_count": missing_count,
++        "parity_ok": missing_count == 0 and dup_count == 0 and v2_count >= v1_count,
++    }
++
++
++def _insert_chunk_unnest(cur: Any, rows: list[tuple[Any, ...]]) -> int:
++    cols = list(zip(*rows, strict=True))
++    cur.execute(
++        """
++        INSERT INTO device_graph_edges_v2 (
++            source_event_id, event_key, account_id, device_id,
++            ip_subnet, risk_flag, edge_weight, event_ts
++        )
++        SELECT *
++        FROM unnest(
++            %s::bigint[], %s::text[], %s::text[], %s::text[],
++            %s::text[], %s::boolean[], %s::integer[], %s::timestamptz[]
++        )
++        ON CONFLICT (event_ts, event_key) DO NOTHING
++        RETURNING edge_id
++        """,
++        tuple(list(c) for c in cols),
++    )
++    return len(cur.fetchall())
++
++
+ def run_backfill(
+     conn: Any,
+     *,
+@@ -17,20 +74,166 @@
+     chunk_size: int = 1000,
+     crash_after_chunks: int | None = None,
+ ) -> dict[str, Any]:
+-    """Copy device_events_v1 into partitioned device_graph_edges_v2 in checkpointed keyset chunks.
+-
+-    Each chunk commits edge rows (ON CONFLICT DO NOTHING) and advances backfill_checkpoints
+-    atomically. If crash_after_chunks is set, raises BackfillCrashError after committing that
+-    many chunks so the next call with the same job_id resumes from last_event_id with 0 duplicates.
+-    """
+-    raise NotImplementedError("M3: run_backfill is not yet implemented")
++    """Copy device_events_v1 into partitioned device_graph_edges_v2 in checkpointed chunks."""
++    if chunk_size < 1:
++        raise ValueError("chunk_size must be positive")
++    now = get_clock().now()
++
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            INSERT INTO backfill_checkpoints (
++                job_id, last_event_id, rows_processed, rows_inserted,
++                chunks_completed, status, updated_at
++            ) VALUES (%s, 0, 0, 0, 0, 'RUNNING', %s)
++            ON CONFLICT (job_id) DO NOTHING
++            """,
++            (job_id, now),
++        )
++        cur.execute(
++            """
++            SELECT last_event_id, rows_processed, rows_inserted, chunks_completed
++            FROM backfill_checkpoints
++            WHERE job_id = %s
++            """,
++            (job_id,),
++        )
++        last_event_id, rows_processed, rows_inserted, chunks_completed = (
++            int(x) for x in cur.fetchone()
++        )
++    finally:
++        cur.close()
++    conn.commit()
++
++    chunks_this_call = 0
++    while True:
++        cur = conn.cursor()
++        try:
++            cur.execute(
++                """
++                SELECT event_id, event_key, account_id, device_id,
++                       ip_subnet, risk_flag, edge_weight, event_ts
++                FROM device_events_v1
++                WHERE event_id > %s
++                ORDER BY event_id ASC
++                LIMIT %s
++                """,
++                (last_event_id, chunk_size),
++            )
++            chunk = cur.fetchall()
++            if not chunk:
++                done_ts = get_clock().now()
++                cur.execute(
++                    "UPDATE backfill_checkpoints SET status = 'COMPLETED', updated_at = %s "
++                    "WHERE job_id = %s",
++                    (done_ts, job_id),
++                )
++                cur.execute(
++                    """
++                    INSERT INTO migration_audit_log (
++                        action, from_engine, to_engine, reason, metadata_json, created_at
++                    ) VALUES (
++                        'BACKFILL_COMPLETE', 'v1', 'v1', 'checkpointed_backfill_completed',
++                        %s::jsonb, %s
++                    )
++                    """,
++                    (
++                        json.dumps(
++                            {
++                                "job_id": job_id,
++                                "last_event_id": last_event_id,
++                                "rows_processed": rows_processed,
++                                "rows_inserted": rows_inserted,
++                                "chunks_completed": chunks_completed,
++                            }
++                        ),
++                        done_ts,
++                    ),
++                )
++                conn.commit()
++                break
++
++            inserted = _insert_chunk_unnest(cur, chunk)
++            last_event_id = int(chunk[-1][0])
++            rows_processed += len(chunk)
++            rows_inserted += inserted
++            chunks_completed += 1
++            chunks_this_call += 1
++            cur.execute(
++                """
++                UPDATE backfill_checkpoints
++                SET last_event_id = %s, rows_processed = %s, rows_inserted = %s,
++                    chunks_completed = %s, status = 'RUNNING', updated_at = %s
++                WHERE job_id = %s
++                """,
++                (
++                    last_event_id,
++                    rows_processed,
++                    rows_inserted,
++                    chunks_completed,
++                    get_clock().now(),
++                    job_id,
++                ),
++            )
++            conn.commit()
++
++            if crash_after_chunks is not None and chunks_this_call >= crash_after_chunks:
++                cur.execute(
++                    "UPDATE backfill_checkpoints SET status = 'INTERRUPTED', updated_at = %s "
++                    "WHERE job_id = %s",
++                    (get_clock().now(), job_id),
++                )
++                conn.commit()
++                raise BackfillCrashError(
++                    f"Simulated worker crash after chunk {chunks_completed} "
++                    f"at last_event_id={last_event_id}"
++                )
++        finally:
++            cur.close()
++
++    parity = verify_edge_parity(conn)
++    return {
++        "job_id": job_id,
++        "status": "COMPLETED",
++        "last_event_id": last_event_id,
++        "rows_processed": rows_processed,
++        "rows_inserted": rows_inserted,
++        "chunks_completed": chunks_completed,
++        **parity,
++    }
+ 
+ 
+ def get_backfill_status(conn: Any, job_id: str = "default_backfill") -> dict[str, Any]:
+-    """Return current checkpoint cursor, row counts, and duplicate check for job_id."""
+-    raise NotImplementedError("M3: get_backfill_status is not yet implemented")
+-
+-
+-def verify_edge_parity(conn: Any) -> dict[str, Any]:
+-    """Verify V2 partitioned graph contains every V1 event_key with zero duplicate keys."""
+-    raise NotImplementedError("M3: verify_edge_parity is not yet implemented")
++    """Return current checkpoint cursor, row counts, and edge parity for job_id."""
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            "SELECT last_event_id, rows_processed, rows_inserted, chunks_completed, status "
++            "FROM backfill_checkpoints WHERE job_id = %s",
++            (job_id,),
++        )
++        row = cur.fetchone()
++    finally:
++        cur.close()
++
++    parity = verify_edge_parity(conn)
++    if row is None:
++        return {
++            "job_id": job_id,
++            "status": "NOT_STARTED",
++            "last_event_id": 0,
++            "rows_processed": 0,
++            "rows_inserted": 0,
++            "chunks_completed": 0,
++            **parity,
++        }
++    return {
++        "job_id": job_id,
++        "status": row[4],
++        "last_event_id": int(row[0]),
++        "rows_processed": int(row[1]),
++        "rows_inserted": int(row[2]),
++        "chunks_completed": int(row[3]),
++        **parity,
++    }
+--- a/environment/app/rule_compiler.py	2026-12-27 11:04:55.244861496 +0800
++++ b/environment/app/rule_compiler.py	2026-12-27 11:43:38.429911507 +0800
+@@ -1,18 +1,34 @@
+ # SPDX-License-Identifier: MIT
+-"""V1 CSV-DSL to V2 JSON-AST rule compiler, AST evaluator, and shadow-diff re-export."""
++"""V1 CSV-DSL to V2 JSON-AST rule compiler and recursive AST evaluator."""
+ 
+ from __future__ import annotations
+ 
++import ast
++import hashlib
++import json
++from collections.abc import Callable
+ from dataclasses import dataclass
+ from typing import Any
+ 
++from app.clock import get_clock
+ from app.shadow_diff import run_shadow_diff
+-from app.v1_engine import ScoreDecision
++from app.v1_engine import (
++    ALL_RULE_FIELDS,
++    ATOM_RE,
++    PY_CMP_OPS,
++    ScoreDecision,
++    combine_rule_matches,
++    compare_value,
++    load_v1_rules,
++    parse_typed_literal,
++)
+ 
+ __all__ = [
+     "V2Rule",
+     "compile_all_rules",
++    "compile_ast_callable",
+     "compile_csv_to_ast",
++    "compute_ast_hash",
+     "evaluate_ast",
+     "load_v2_rules",
+     "run_shadow_diff",
+@@ -33,26 +49,204 @@
+     ast_hash: str
+ 
+ 
++def _parse_atom_to_ast(term: str) -> dict[str, Any]:
++    match = ATOM_RE.match(term)
++    if not match:
++        raise ValueError(f"Malformed V1 CSV predicate term: {term!r}")
++    field = match.group("field")
++    if field not in ALL_RULE_FIELDS:
++        raise ValueError(f"Unknown rule field: {field!r}")
++    op = match.group("op")
++    value = parse_typed_literal(field, op, match.group("val"))
++    cmp_node: dict[str, Any] = {"op": "CMP", "field": field, "cmp": op, "value": value}
++    if match.group("neg"):
++        return {"op": "NOT", "child": cmp_node}
++    return cmp_node
++
++
+ def compile_csv_to_ast(predicate_csv: str) -> dict[str, Any]:
+     """Compile a V1 CSV-DSL predicate string into a canonical nested JSON-AST dictionary."""
+-    raise NotImplementedError("M2: compile_csv_to_ast is not yet implemented")
++    or_clauses = [c.strip() for c in predicate_csv.split(";") if c.strip()]
++    if not or_clauses:
++        raise ValueError("Cannot compile empty predicate_csv")
++
++    compiled_clauses: list[dict[str, Any]] = []
++    for clause in or_clauses:
++        terms = [t.strip() for t in clause.split(",") if t.strip()]
++        if not terms:
++            raise ValueError(f"Empty AND clause in predicate: {predicate_csv!r}")
++        atoms = [_parse_atom_to_ast(t) for t in terms]
++        if len(atoms) == 1:
++            compiled_clauses.append(atoms[0])
++        else:
++            compiled_clauses.append({"op": "AND", "children": atoms})
++
++    if len(compiled_clauses) == 1:
++        return compiled_clauses[0]
++    return {"op": "OR", "children": compiled_clauses}
++
++
++def compute_ast_hash(ast_node: dict[str, Any]) -> str:
++    canonical = json.dumps(ast_node, sort_keys=True, separators=(",", ":"))
++    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+ 
+ 
+ def compile_all_rules(conn: Any) -> dict[str, Any]:
+-    """Compile all 120 risk_rules_v1 rows into risk_rules_v2 with canonical ast_json & ast_hash."""
+-    raise NotImplementedError("M2: compile_all_rules is not yet implemented")
++    """Compile all risk_rules_v1 rows into risk_rules_v2 with canonical ast_json and ast_hash."""
++    v1_rules = load_v1_rules(conn)
++    now = get_clock().now()
++    enabled_count = 0
++    disabled_count = 0
++    rule_ids: list[str] = []
++
++    cur = conn.cursor()
++    try:
++        for rule in v1_rules:
++            ast_node = compile_csv_to_ast(rule.predicate_csv)
++            ast_hash = compute_ast_hash(ast_node)
++            cur.execute(
++                """
++                INSERT INTO risk_rules_v2 (
++                    rule_id, name, priority, action, score_delta, hard_stop, enabled,
++                    ast_json, ast_hash, source_csv, compiled_at
++                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
++                ON CONFLICT (rule_id) DO UPDATE SET
++                    name = EXCLUDED.name,
++                    priority = EXCLUDED.priority,
++                    action = EXCLUDED.action,
++                    score_delta = EXCLUDED.score_delta,
++                    hard_stop = EXCLUDED.hard_stop,
++                    enabled = EXCLUDED.enabled,
++                    ast_json = EXCLUDED.ast_json,
++                    ast_hash = EXCLUDED.ast_hash,
++                    source_csv = EXCLUDED.source_csv,
++                    compiled_at = EXCLUDED.compiled_at
++                """,
++                (
++                    rule.rule_id,
++                    rule.name,
++                    rule.priority,
++                    rule.action,
++                    rule.score_delta,
++                    rule.hard_stop,
++                    rule.enabled,
++                    json.dumps(ast_node, sort_keys=True),
++                    ast_hash,
++                    rule.predicate_csv,
++                    now,
++                ),
++            )
++            rule_ids.append(rule.rule_id)
++            if rule.enabled:
++                enabled_count += 1
++            else:
++                disabled_count += 1
++    finally:
++        cur.close()
++    conn.commit()
++    return {
++        "compiled_count": len(rule_ids),
++        "enabled_count": enabled_count,
++        "disabled_count": disabled_count,
++        "rule_ids": rule_ids,
++    }
+ 
+ 
+ def evaluate_ast(ast_node: dict[str, Any], features: dict[str, Any]) -> bool:
+-    """Evaluate a V2 JSON-AST node against a transaction + device-graph feature map."""
+-    raise NotImplementedError("M2: evaluate_ast is not yet implemented")
++    """Recursively evaluate a V2 JSON-AST node against transaction and graph features."""
++    op = ast_node["op"]
++    if op == "CMP":
++        return compare_value(features[ast_node["field"]], ast_node["cmp"], ast_node["value"])
++    if op == "NOT":
++        return not evaluate_ast(ast_node["child"], features)
++    if op == "AND":
++        return all(evaluate_ast(child, features) for child in ast_node["children"])
++    if op == "OR":
++        return any(evaluate_ast(child, features) for child in ast_node["children"])
++    raise ValueError(f"Unsupported AST operator: {op!r}")
++
++
++def _ast_to_py_expr(ast_node: dict[str, Any]) -> ast.expr:
++    op = ast_node["op"]
++    if op == "CMP":
++        val = ast_node["value"]
++        if isinstance(val, list):
++            val = frozenset(val)
++        sub = ast.Subscript(
++            value=ast.Name(id="f", ctx=ast.Load()),
++            slice=ast.Constant(value=ast_node["field"]),
++            ctx=ast.Load(),
++        )
++        return ast.Compare(
++            left=sub, ops=[PY_CMP_OPS[ast_node["cmp"]]()], comparators=[ast.Constant(value=val)]
++        )
++    if op == "NOT":
++        return ast.UnaryOp(op=ast.Not(), operand=_ast_to_py_expr(ast_node["child"]))
++    if op == "AND":
++        return ast.BoolOp(op=ast.And(), values=[_ast_to_py_expr(c) for c in ast_node["children"]])
++    if op == "OR":
++        return ast.BoolOp(op=ast.Or(), values=[_ast_to_py_expr(c) for c in ast_node["children"]])
++    raise ValueError(f"Unsupported AST operator: {op!r}")
++
++
++def compile_ast_callable(ast_node: dict[str, Any]) -> Callable[[dict[str, Any]], bool]:
++    """Compile a V2 JSON-AST node into native CPython bytecode for 25k-txn shadow scoring."""
++    lam = ast.Expression(
++        body=ast.Lambda(
++            args=ast.arguments(
++                posonlyargs=[],
++                args=[ast.arg(arg="f")],
++                kwonlyargs=[],
++                kw_defaults=[],
++                defaults=[],
++            ),
++            body=_ast_to_py_expr(ast_node),
++        )
++    )
++    ast.fix_missing_locations(lam)
++    return eval(compile(lam, "<v2_ast>", "eval"), {"__builtins__": {}})  # noqa: S307
+ 
+ 
+ def load_v2_rules(conn: Any) -> list[V2Rule]:
+     """Load compiled rules from risk_rules_v2 ordered by (priority ASC, rule_id ASC)."""
+-    raise NotImplementedError("M2: load_v2_rules is not yet implemented")
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            SELECT rule_id, name, priority, action, score_delta, hard_stop, enabled,
++                   ast_json, ast_hash
++            FROM risk_rules_v2
++            ORDER BY priority ASC, rule_id ASC
++            """
++        )
++        rules: list[V2Rule] = []
++        for row in cur.fetchall():
++            ast_obj = json.loads(row[7]) if isinstance(row[7], str) else row[7]
++            rules.append(
++                V2Rule(
++                    rule_id=row[0],
++                    name=row[1],
++                    priority=int(row[2]),
++                    action=row[3],
++                    score_delta=int(row[4]),
++                    hard_stop=bool(row[5]),
++                    enabled=bool(row[6]),
++                    ast_json=ast_obj,
++                    ast_hash=row[8],
++                )
++            )
++        return rules
++    finally:
++        cur.close()
+ 
+ 
+ def score_with_v2_rules(rules: list[V2Rule], features: dict[str, Any]) -> ScoreDecision:
+-    """Evaluate enabled V2 JSON-AST rules and combine matches into a ScoreDecision."""
+-    raise NotImplementedError("M2: score_with_v2_rules is not yet implemented")
++    matched: list[tuple[str, int, str, int, bool]] = []
++    for rule in rules:
++        if not rule.enabled:
++            continue
++        if evaluate_ast(rule.ast_json, features):
++            matched.append(
++                (rule.rule_id, rule.priority, rule.action, rule.score_delta, rule.hard_stop)
++            )
++    return combine_rule_matches(matched)
+--- a/environment/app/shadow_diff.py	2026-12-27 11:04:55.216861241 +0800
++++ b/environment/app/shadow_diff.py	2026-12-27 12:01:20.839433338 +0800
+@@ -1,11 +1,210 @@
+ # SPDX-License-Identifier: MIT
+-"""25,000-transaction V1-vs-V2 shadow-diff parity engine (M4 stub)."""
++"""25,000-transaction V1-vs-V2 shadow-diff parity engine with compiled AST bytecode."""
+ 
+ from __future__ import annotations
+ 
++import csv
++import io
++import json
++import time
+ from typing import Any
+ 
++from app.clock import get_clock
++from app.v1_engine import (
++    combine_rule_matches,
++    compile_csv_callable,
++    load_v1_rules,
++    preload_v1_graph_stats,
++)
++from app.v2_schema import preload_v2_graph_stats
++
++DECISION_SEVERITY: dict[str, int] = {"ALLOW": 0, "REVIEW": 1, "BLOCK": 2}
++
++
++def _percentile(sorted_vals: list[float], pct: float) -> float:
++    if not sorted_vals:
++        return 0.0
++    idx = min(len(sorted_vals) - 1, max(0, int((pct / 100.0) * len(sorted_vals))))
++    return round(sorted_vals[idx], 4)
++
++
++def _fetch_wallet_txns_csv(conn: Any) -> list[list[str]]:
++    buf = io.BytesIO()
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            COPY (
++                SELECT txn_id, account_id, device_id, ip_subnet, amount_cents, currency,
++                       channel, country, kyc_tier, account_age_days, is_new_device, is_vpn,
++                       velocity_1h, velocity_24h, chargeback_count_90d, merchant_cat
++                FROM wallet_txns
++                ORDER BY txn_id ASC
++            ) TO STDOUT WITH (FORMAT csv)
++            """,
++            stream=buf,
++        )
++    finally:
++        cur.close()
++    return list(csv.reader(io.StringIO(buf.getvalue().decode("utf-8"))))
++
+ 
+ def run_shadow_diff(conn: Any, *, commit: bool = True) -> dict[str, Any]:
+-    """Compare V1 vs V2 scoring across all 25,000 wallet_txns and persist shadow_diff_runs row."""
+-    raise NotImplementedError("M4: run_shadow_diff is not yet implemented")
++    """Compare V1 CSV rules + V1 graph against V2 JSON-AST rules + partitioned V2 graph."""
++    from app.rule_compiler import compile_ast_callable, load_v2_rules
++
++    v1_compiled = [
++        (
++            r.rule_id,
++            r.priority,
++            r.action,
++            r.score_delta,
++            r.hard_stop,
++            compile_csv_callable(r.predicate_csv),
++        )
++        for r in load_v1_rules(conn)
++        if r.enabled
++    ]
++    v2_compiled = [
++        (
++            r.rule_id,
++            r.priority,
++            r.action,
++            r.score_delta,
++            r.hard_stop,
++            compile_ast_callable(r.ast_json),
++        )
++        for r in load_v2_rules(conn)
++        if r.enabled
++    ]
++    v1_stats = preload_v1_graph_stats(conn)
++    v2_stats = preload_v2_graph_stats(conn)
++    rows = _fetch_wallet_txns_csv(conn)
++
++    decision_div = 0
++    false_neg = 0
++    false_pos = 0
++    score_div = 0
++    rules_div = 0
++    decision_counts = {"ALLOW": 0, "REVIEW": 0, "BLOCK": 0}
++    sample_divs: list[dict[str, Any]] = []
++    latencies_ms: list[float] = []
++
++    v1_dev, v1_acc, v1_ip = v1_stats["device"], v1_stats["account"], v1_stats["ip"]
++    v2_dev, v2_acc, v2_ip = v2_stats["device"], v2_stats["account"], v2_stats["ip"]
++    feat: dict[str, Any] = {}
++
++    for row in rows:
++        (
++            tid, acc, dev, ip_sub, amt, curr, ch, ctry,
++            kyc, age, new_d, vpn, v1h, v24h, cb90, mcat,
++        ) = row
++        feat["amount_cents"] = int(amt)
++        feat["currency"] = curr
++        feat["channel"] = ch
++        feat["country"] = ctry
++        feat["kyc_tier"] = int(kyc)
++        feat["account_age_days"] = int(age)
++        feat["is_new_device"] = new_d == "t"
++        feat["is_vpn"] = vpn == "t"
++        feat["velocity_1h"] = int(v1h)
++        feat["velocity_24h"] = int(v24h)
++        feat["chargeback_count_90d"] = int(cb90)
++        feat["merchant_cat"] = mcat
++
++        d1_shared, d1_hops = v1_dev.get(dev, (0, 0))
++        feat["device_shared_accounts"] = d1_shared
++        feat["device_high_risk_hops"] = d1_hops
++        feat["account_device_count"] = v1_acc.get(acc, 0)
++        feat["ip_subnet_accounts"] = v1_ip.get(ip_sub, 0)
++        m1 = [
++            (rid, prio, act, delta, hstop)
++            for rid, prio, act, delta, hstop, fn in v1_compiled
++            if fn(feat)
++        ]
++        res1 = combine_rule_matches(m1)
++
++        t0 = time.perf_counter_ns()
++        d2_shared, d2_hops = v2_dev.get(dev, (0, 0))
++        feat["device_shared_accounts"] = d2_shared
++        feat["device_high_risk_hops"] = d2_hops
++        feat["account_device_count"] = v2_acc.get(acc, 0)
++        feat["ip_subnet_accounts"] = v2_ip.get(ip_sub, 0)
++        m2 = [
++            (rid, prio, act, delta, hstop)
++            for rid, prio, act, delta, hstop, fn in v2_compiled
++            if fn(feat)
++        ]
++        res2 = combine_rule_matches(m2)
++        latencies_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
++
++        decision_counts[res2.decision] += 1
++        if res2.decision != res1.decision:
++            decision_div += 1
++            if DECISION_SEVERITY[res2.decision] < DECISION_SEVERITY[res1.decision]:
++                false_neg += 1
++            else:
++                false_pos += 1
++            if len(sample_divs) < 10:
++                sample_divs.append({"txn_id": tid, "v1": res1.decision, "v2": res2.decision})
++        if res2.risk_score != res1.risk_score:
++            score_div += 1
++        if res2.matched_rules != res1.matched_rules:
++            rules_div += 1
++
++    latencies_ms.sort()
++    p50 = _percentile(latencies_ms, 50.0)
++    p95 = _percentile(latencies_ms, 95.0)
++    p99 = _percentile(latencies_ms, 99.0)
++    now = get_clock().now()
++
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            INSERT INTO shadow_diff_runs (
++                total_txns, decision_divergences, false_negatives, false_positives,
++                score_divergences, matched_rules_divergences,
++                v2_p50_ms, v2_p95_ms, v2_p99_ms, report_json, created_at
++            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
++            RETURNING run_id
++            """,
++            (
++                len(rows),
++                decision_div,
++                false_neg,
++                false_pos,
++                score_div,
++                rules_div,
++                p50,
++                p95,
++                p99,
++                json.dumps({"decision_counts": decision_counts, "sample_divergences": sample_divs}),
++                now,
++            ),
++        )
++        run_id = int(cur.fetchone()[0])
++        cur.execute(
++            "UPDATE migration_state SET last_shadow_run_id = %s, updated_at = %s "
++            "WHERE state_id = 1",
++            (run_id, now),
++        )
++    finally:
++        cur.close()
++    if commit:
++        conn.commit()
++
++    return {
++        "run_id": run_id,
++        "total_txns": len(rows),
++        "decision_divergences": decision_div,
++        "false_negatives": false_neg,
++        "false_positives": false_pos,
++        "score_divergences": score_div,
++        "matched_rules_divergences": rules_div,
++        "v2_p50_ms": p50,
++        "v2_p95_ms": p95,
++        "v2_p99_ms": p99,
++        "decision_counts": decision_counts,
++        "sample_divergences": sample_divs,
++    }
+--- a/environment/app/v2_schema.py	2026-12-27 11:04:55.188860986 +0800
++++ b/environment/app/v2_schema.py	2026-12-27 11:07:30.470273666 +0800
+@@ -3,18 +3,146 @@
+ 
+ from __future__ import annotations
+ 
++import json
+ from datetime import datetime
+ from typing import Any
+ 
++from app.clock import get_clock
++from app.db import execute_sql_script
++
++V2_MONTHLY_PARTITIONS: tuple[tuple[str, str, str], ...] = (
++    ("device_graph_edges_v2_2026_01", "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00"),
++    ("device_graph_edges_v2_2026_02", "2026-02-01T00:00:00+00:00", "2026-03-01T00:00:00+00:00"),
++    ("device_graph_edges_v2_2026_03", "2026-03-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00"),
++    ("device_graph_edges_v2_2026_04", "2026-04-01T00:00:00+00:00", "2026-05-01T00:00:00+00:00"),
++    ("device_graph_edges_v2_2026_05", "2026-05-01T00:00:00+00:00", "2026-06-01T00:00:00+00:00"),
++    ("device_graph_edges_v2_2026_06", "2026-06-01T00:00:00+00:00", "2026-07-01T00:00:00+00:00"),
++)
++
++V2_EXPAND_SQL = """
++CREATE TABLE IF NOT EXISTS risk_rules_v2 (
++    rule_id TEXT PRIMARY KEY,
++    name TEXT NOT NULL,
++    priority INTEGER NOT NULL,
++    action TEXT NOT NULL CHECK (action IN ('ALLOW', 'REVIEW', 'BLOCK')),
++    score_delta INTEGER NOT NULL,
++    hard_stop BOOLEAN NOT NULL DEFAULT FALSE,
++    enabled BOOLEAN NOT NULL DEFAULT TRUE,
++    ast_json JSONB NOT NULL,
++    ast_hash TEXT NOT NULL,
++    source_csv TEXT NOT NULL,
++    compiled_at TIMESTAMPTZ NOT NULL
++);
++CREATE INDEX IF NOT EXISTS idx_risk_rules_v2_priority
++    ON risk_rules_v2 (enabled, priority ASC, rule_id ASC);
++
++CREATE TABLE IF NOT EXISTS device_graph_edges_v2 (
++    edge_id BIGSERIAL,
++    source_event_id BIGINT NOT NULL,
++    event_key TEXT NOT NULL,
++    account_id TEXT NOT NULL,
++    device_id TEXT NOT NULL,
++    ip_subnet TEXT NOT NULL,
++    risk_flag BOOLEAN NOT NULL DEFAULT FALSE,
++    edge_weight INTEGER NOT NULL DEFAULT 10,
++    event_ts TIMESTAMPTZ NOT NULL,
++    PRIMARY KEY (event_ts, event_key)
++) PARTITION BY RANGE (event_ts);
++CREATE INDEX IF NOT EXISTS idx_edges_v2_device_acct
++    ON device_graph_edges_v2 (device_id, account_id);
++CREATE INDEX IF NOT EXISTS idx_edges_v2_acct_device
++    ON device_graph_edges_v2 (account_id, device_id);
++CREATE INDEX IF NOT EXISTS idx_edges_v2_ip_acct
++    ON device_graph_edges_v2 (ip_subnet, account_id);
++CREATE INDEX IF NOT EXISTS idx_edges_v2_event_key
++    ON device_graph_edges_v2 (event_key);
++
++CREATE TABLE IF NOT EXISTS backfill_checkpoints (
++    job_id TEXT PRIMARY KEY,
++    last_event_id BIGINT NOT NULL DEFAULT 0,
++    rows_processed BIGINT NOT NULL DEFAULT 0,
++    rows_inserted BIGINT NOT NULL DEFAULT 0,
++    chunks_completed INTEGER NOT NULL DEFAULT 0,
++    status TEXT NOT NULL DEFAULT 'PENDING',
++    updated_at TIMESTAMPTZ NOT NULL
++);
++
++CREATE TABLE IF NOT EXISTS shadow_diff_runs (
++    run_id BIGSERIAL PRIMARY KEY,
++    total_txns INTEGER NOT NULL,
++    decision_divergences INTEGER NOT NULL,
++    false_negatives INTEGER NOT NULL,
++    false_positives INTEGER NOT NULL,
++    score_divergences INTEGER NOT NULL,
++    matched_rules_divergences INTEGER NOT NULL,
++    v2_p50_ms DOUBLE PRECISION NOT NULL,
++    v2_p95_ms DOUBLE PRECISION NOT NULL,
++    v2_p99_ms DOUBLE PRECISION NOT NULL,
++    report_json JSONB NOT NULL,
++    created_at TIMESTAMPTZ NOT NULL
++);
++"""
++
++
++def build_partition_ddl() -> str:
++    stmts = [
++        f"CREATE TABLE IF NOT EXISTS {name} PARTITION OF device_graph_edges_v2 "
++        f"FOR VALUES FROM ('{start}') TO ('{end}');"
++        for name, start, end in V2_MONTHLY_PARTITIONS
++    ]
++    stmts.append(
++        "CREATE TABLE IF NOT EXISTS device_graph_edges_v2_default "
++        "PARTITION OF device_graph_edges_v2 DEFAULT;"
++    )
++    return "\n".join(stmts)
+ 
+-def expand_v2_schema(conn: Any) -> dict[str, Any]:
+-    """Expand V2 JSON-AST rules, partitioned graph edges, checkpoints, and shadow diff tables.
+ 
+-    Must remain idempotent and zero-downtime while V1 POST /api/v1/score stays online (HTTP 200).
+-    Must set v2_schema_ready=TRUE and dual_write_enabled=TRUE in migration_state and append an
+-    EXPAND_V2 row into migration_audit_log.
+-    """
+-    raise NotImplementedError("M2: expand_v2_schema is not yet implemented")
++def expand_v2_schema(conn: Any) -> dict[str, Any]:
++    """Expand V2 JSON-AST & range-partitioned graph tables without interrupting live V1 scoring."""
++    execute_sql_script(conn, V2_EXPAND_SQL + "\n" + build_partition_ddl())
++    now = get_clock().now()
++    partitions = [p[0] for p in V2_MONTHLY_PARTITIONS] + ["device_graph_edges_v2_default"]
++
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            "SELECT active_engine, v2_schema_ready FROM migration_state "
++            "WHERE state_id = 1 FOR UPDATE"
++        )
++        row = cur.fetchone()
++        active_engine = row[0] if row else "v1"
++        already_ready = bool(row[1]) if row else False
++
++        cur.execute(
++            """
++            UPDATE migration_state
++            SET v2_schema_ready = TRUE,
++                dual_write_enabled = TRUE,
++                updated_at = %s
++            WHERE state_id = 1
++            """,
++            (now,),
++        )
++        if not already_ready:
++            cur.execute(
++                """
++                INSERT INTO migration_audit_log (
++                    action, from_engine, to_engine, reason, metadata_json, created_at
++                ) VALUES (
++                    'EXPAND_V2', %s, %s, 'expanded_v2_ast_and_partitioned_graph', %s::jsonb, %s
++                )
++                """,
++                (active_engine, active_engine, json.dumps({"partitions": partitions}), now),
++            )
++    finally:
++        cur.close()
++    conn.commit()
++    return {
++        "status": "expanded",
++        "v2_schema_ready": True,
++        "dual_write_enabled": True,
++        "partitions": partitions,
++    }
+ 
+ 
+ def dual_write_edge(
+@@ -29,15 +157,94 @@
+     edge_weight: int,
+     event_ts: datetime,
+ ) -> bool:
+-    """Idempotently dual-write one live device event into partitioned device_graph_edges_v2.
+-
+-    Returns True if a new edge row was inserted, False if deduplicated via ON CONFLICT.
+-    """
+-    raise NotImplementedError("M2/M3: dual_write_edge is not yet implemented")
++    """Idempotently dual-write one live device event into partitioned device_graph_edges_v2."""
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            INSERT INTO device_graph_edges_v2 (
++                source_event_id, event_key, account_id, device_id,
++                ip_subnet, risk_flag, edge_weight, event_ts
++            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
++            ON CONFLICT (event_ts, event_key) DO NOTHING
++            RETURNING edge_id
++            """,
++            (
++                source_event_id,
++                event_key,
++                account_id,
++                device_id,
++                ip_subnet,
++                risk_flag,
++                edge_weight,
++                event_ts,
++            ),
++        )
++        return cur.fetchone() is not None
++    finally:
++        cur.close()
+ 
+ 
+ def fetch_v2_graph_features_single(
+     conn: Any, account_id: str, device_id: str, ip_subnet: str
+ ) -> dict[str, int]:
+     """Query live device-graph signals strictly from range-partitioned device_graph_edges_v2."""
+-    raise NotImplementedError("M2: fetch_v2_graph_features_single is not yet implemented")
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            SELECT
++                COUNT(DISTINCT account_id),
++                COUNT(DISTINCT account_id) FILTER (WHERE risk_flag OR edge_weight >= 50)
++            FROM device_graph_edges_v2
++            WHERE device_id = %s
++            """,
++            (device_id,),
++        )
++        dev_row = cur.fetchone()
++        cur.execute(
++            "SELECT COUNT(DISTINCT device_id) FROM device_graph_edges_v2 WHERE account_id = %s",
++            (account_id,),
++        )
++        acct_row = cur.fetchone()
++        cur.execute(
++            "SELECT COUNT(DISTINCT account_id) FROM device_graph_edges_v2 WHERE ip_subnet = %s",
++            (ip_subnet,),
++        )
++        ip_row = cur.fetchone()
++        return {
++            "device_shared_accounts": int(dev_row[0] or 0),
++            "device_high_risk_hops": int(dev_row[1] or 0),
++            "account_device_count": int(acct_row[0] or 0),
++            "ip_subnet_accounts": int(ip_row[0] or 0),
++        }
++    finally:
++        cur.close()
++
++
++def preload_v2_graph_stats(conn: Any) -> dict[str, dict[str, Any]]:
++    """Pre-aggregate device-graph counts strictly from partitioned device_graph_edges_v2."""
++    cur = conn.cursor()
++    try:
++        cur.execute(
++            """
++            SELECT device_id, COUNT(DISTINCT account_id),
++                   COUNT(DISTINCT account_id) FILTER (WHERE risk_flag OR edge_weight >= 50)
++            FROM device_graph_edges_v2
++            GROUP BY device_id
++            """
++        )
++        by_device = {row[0]: (int(row[1]), int(row[2])) for row in cur.fetchall()}
++        cur.execute(
++            "SELECT account_id, COUNT(DISTINCT device_id) "
++            "FROM device_graph_edges_v2 GROUP BY account_id"
++        )
++        by_account = {row[0]: int(row[1]) for row in cur.fetchall()}
++        cur.execute(
++            "SELECT ip_subnet, COUNT(DISTINCT account_id) "
++            "FROM device_graph_edges_v2 GROUP BY ip_subnet"
++        )
++        by_ip = {row[0]: int(row[1]) for row in cur.fetchall()}
++        return {"device": by_device, "account": by_account, "ip": by_ip}
++    finally:
++        cur.close()

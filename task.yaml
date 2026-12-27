@@ -1,0 +1,33 @@
+id: fraud_graph_migrate_harbor_16814
+name: Digital Wallet Anti-Fraud Rule Engine & Device-Graph V1-to-V2 Zero-Downtime Migration
+category: backend
+track: B4-fraud-risk-large-scale-migration
+difficulty: expert
+language: python
+runtime:
+  python: "3.12"
+  database: "postgres:16-alpine"
+  cpus: 2
+  memory_gb: 1.5
+  offline: true
+  network_policy: internal_bridge_only
+seed: 416814
+dataset:
+  rules: 120
+  device_events: 30000
+  wallet_txns: 25000
+milestones:
+  dag: milestones/DAG.json
+  trace: milestones/trace.jsonl
+  checkpoints_dir: checkpoints
+evaluation:
+  instruction: instruction.md
+  solution: solution/solve.sh
+  patch: solution/reference.patch
+  alt_patch: solution/alt_impl.patch
+  tests:
+    - tests/test_outputs.py
+    - tests/test_anti_cheat.py
+  verify_all: audit/verify_all.sh
+license: MIT
+author: BirchDeploy <birchdeploy@users.noreply.local>

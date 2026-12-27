@@ -1,0 +1,124 @@
+{
+  "components": [
+    {
+      "category": "permissive",
+      "ecosystem": "python",
+      "name": "fastapi",
+      "raw_license": "MIT",
+      "source_file": "requirements.txt",
+      "spdx": "MIT",
+      "version": "0.115.6"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "python",
+      "name": "fraud-graph-migrate-harbor-16814",
+      "raw_license": "MIT",
+      "source_file": "pyproject.toml",
+      "spdx": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "python",
+      "name": "pg8000",
+      "raw_license": "BSD-3-Clause",
+      "source_file": "requirements.txt",
+      "spdx": "BSD-3-Clause",
+      "version": "1.31.2"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "python",
+      "name": "pydantic",
+      "raw_license": "MIT",
+      "source_file": "requirements.txt",
+      "spdx": "MIT",
+      "version": "2.10.3"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "python",
+      "name": "pytest",
+      "raw_license": "MIT",
+      "source_file": "requirements.txt",
+      "spdx": "MIT",
+      "version": "8.3.4"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "python",
+      "name": "pyyaml",
+      "raw_license": "MIT",
+      "source_file": "requirements.txt",
+      "spdx": "MIT",
+      "version": "6.0.2"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "python",
+      "name": "ruff",
+      "raw_license": "MIT",
+      "source_file": "requirements.txt",
+      "spdx": "MIT",
+      "version": "0.8.4"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "python",
+      "name": "uvicorn",
+      "raw_license": "BSD-3-Clause",
+      "source_file": "requirements.txt",
+      "spdx": "BSD-3-Clause",
+      "version": "0.32.1"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "repository",
+      "name": "LICENSE",
+      "raw_license": "MIT",
+      "source_file": "LICENSE",
+      "spdx": "MIT",
+      "version": "root"
+    },
+    {
+      "category": "permissive",
+      "ecosystem": "repository",
+      "name": "LICENSE_AND_PROVENANCE.md",
+      "raw_license": "MIT",
+      "source_file": "LICENSE_AND_PROVENANCE.md",
+      "spdx": "MIT",
+      "version": "root"
+    }
+  ],
+  "license_violations": [],
+  "policy": {
+    "blocked_licenses": [
+      "GPL",
+      "AGPL",
+      "SSPL",
+      "unknown_copyleft",
+      "proprietary"
+    ],
+    "fail_on_weak_copyleft": true,
+    "strict_unknown": true
+  },
+  "schema_version": "1.0",
+  "secret_pii_findings": [],
+  "status": "PASS",
+  "summary": {
+    "blocked_license_count": 0,
+    "ecosystems": {
+      "python": 8,
+      "repository": 2
+    },
+    "secret_pii_finding_count": 0,
+    "suppressed_synthetic_pii_count": 0,
+    "total_components": 10,
+    "unknown_license_count": 0,
+    "weak_copyleft_count": 0
+  },
+  "suppressed_synthetic_pii": [],
+  "target": "/root/wave2_builds/16814/fraud_graph_migrate_harbor_16814",
+  "weak_copyleft_warnings": []
+}

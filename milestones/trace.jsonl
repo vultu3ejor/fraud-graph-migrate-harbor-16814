@@ -1,0 +1,8 @@
+{"timestamp": "2026-12-27T02:20:00Z", "wait_ms": 1310.4, "input_tokens": 3420, "output_tokens": 1910, "milestone_id": "m1", "phase": "scaffold_v1_schema_and_live_scoring_api", "status": "ok"}
+{"timestamp": "2026-12-27T02:22:15Z", "wait_ms": 2140.0, "input_tokens": 4280, "output_tokens": 2340, "milestone_id": "m1", "phase": "seed_416814_120_rules_30k_events_25k_txns", "status": "ok"}
+{"timestamp": "2026-12-27T02:25:30Z", "wait_ms": 2480.2, "input_tokens": 5510, "output_tokens": 2890, "milestone_id": "m2", "phase": "expand_v2_json_ast_and_range_partitioned_edges", "status": "ok"}
+{"timestamp": "2026-12-27T02:28:10Z", "wait_ms": 1920.7, "input_tokens": 4960, "output_tokens": 2410, "milestone_id": "m2", "phase": "compile_120_csv_rules_to_ast_and_verify_no_passthrough", "status": "ok"}
+{"timestamp": "2026-12-27T02:31:45Z", "wait_ms": 2730.5, "input_tokens": 6120, "output_tokens": 3050, "milestone_id": "m3", "phase": "implement_crash_resumable_chunked_backfill", "status": "ok"}
+{"timestamp": "2026-12-27T02:34:20Z", "wait_ms": 2050.1, "input_tokens": 5380, "output_tokens": 2270, "milestone_id": "m3", "phase": "verify_16_parallel_scoring_and_zero_duplicate_edges", "status": "ok"}
+{"timestamp": "2026-12-27T02:38:05Z", "wait_ms": 2890.6, "input_tokens": 6740, "output_tokens": 3510, "milestone_id": "m4", "phase": "implement_25k_shadow_diff_and_gated_cutover_rollback", "status": "ok"}
+{"timestamp": "2026-12-27T02:41:00Z", "wait_ms": 2310.0, "input_tokens": 6020, "output_tokens": 2640, "milestone_id": "m4", "phase": "verify_zero_drift_p95_409_200_and_append_only_audit", "status": "ok"}

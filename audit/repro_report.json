@@ -1,0 +1,18 @@
+{
+  "event_count": 30000,
+  "events_sha256": "49e69d07341d5a00d5c4e5f4d3e4a97f1f25cc35fb61e10e3c9fafd392f1166c",
+  "identical_across_builds": true,
+  "identical_within_build": true,
+  "prior_build_combined_sha256": "cdc435848719d1ab035e8fd2eca2e3d5a54e9d23ef272f7835bb56ef323951a8",
+  "prior_build_txns_sha256": "6914795c6ab8e3472c78b0dfcff8256c31ac077f40d63c54c4d922a70c67c466",
+  "rule_count": 120,
+  "rules_sha256": "8a8526c27fc90f41b4c6eaea6413e3c39eecd1c12ea450015c4eb9c5d0788fc9",
+  "run1_combined_sha256": "cdc435848719d1ab035e8fd2eca2e3d5a54e9d23ef272f7835bb56ef323951a8",
+  "run2_combined_sha256": "cdc435848719d1ab035e8fd2eca2e3d5a54e9d23ef272f7835bb56ef323951a8",
+  "schema_version": "1.0",
+  "seed": 416814,
+  "status": "PASS",
+  "task_id": "fraud_graph_migrate_harbor_16814",
+  "txn_count": 25000,
+  "txns_sha256": "6914795c6ab8e3472c78b0dfcff8256c31ac077f40d63c54c4d922a70c67c466"
+}

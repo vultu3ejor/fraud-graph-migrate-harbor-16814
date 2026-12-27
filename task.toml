@@ -1,0 +1,34 @@
+version = "1.0"
+
+[task]
+id = "fraud_graph_migrate_harbor_16814"
+name = "Digital Wallet Anti-Fraud Rule Engine & Device-Graph V1-to-V2 Zero-Downtime Migration"
+category = "fraud-risk-migration"
+difficulty = "expert"
+language = "python"
+seed = 416814
+license = "MIT"
+
+[environment]
+dockerfile = "Dockerfile"
+compose = "docker-compose.yml"
+workdir = "/workspace/environment"
+cpus = 2
+memory_mb = 1536
+network = "internal"
+offline = true
+
+[verifier]
+timeout_sec = 45
+tests = ["tests/test_outputs.py", "tests/test_anti_cheat.py"]
+verify_all = "audit/verify_all.sh"
+
+[milestones]
+dag = "milestones/DAG.json"
+trace = "milestones/trace.jsonl"
+checkpoints_dir = "checkpoints"
+
+[solution]
+script = "solution/solve.sh"
+patch = "solution/reference.patch"
+alt_patch = "solution/alt_impl.patch"

@@ -1,0 +1,8 @@
+# Pinned offline runtime and verification dependencies (100% permissive SPDX)
+fastapi==0.115.6  # SPDX: MIT
+uvicorn==0.32.1  # SPDX: BSD-3-Clause
+pydantic==2.10.3  # SPDX: MIT
+pg8000==1.31.2  # SPDX: BSD-3-Clause
+pyyaml==6.0.2  # SPDX: MIT
+pytest==8.3.4  # SPDX: MIT
+ruff==0.8.4  # SPDX: MIT

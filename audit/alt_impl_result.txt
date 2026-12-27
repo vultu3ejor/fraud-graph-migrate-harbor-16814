@@ -1,0 +1,28 @@
+ Container ch16814-db-1 Running 
+ Container ch16814-db-1 Waiting 
+ Container ch16814-db-1 Healthy 
+ Container ch16814-grader-run-d888e6f9479d Creating 
+ Container ch16814-grader-run-d888e6f9479d Created 
+patching file environment/app/cutover_gate.py
+patching file environment/app/graph_backfill.py
+patching file environment/app/rule_compiler.py
+patching file environment/app/shadow_diff.py
+patching file environment/app/v2_schema.py
+Applied alt_impl.patch cleanly to /tmp/alt_eval
+Solution syntax check: OK
+All checks passed!
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-8.3.4, pluggy-1.7.0 -- /usr/local/bin/python3.12
+cachedir: /tmp/pytest_cache
+rootdir: /tests
+plugins: anyio-4.16.0
+collecting ... collected 6 items
+
+../tests/test_outputs.py::test_m1_v1_baseline_seed_and_live_scoring PASSED [ 16%]
+../tests/test_outputs.py::test_m2_expand_v2_schema_partitioned_and_v1_stays_online PASSED [ 33%]
+../tests/test_outputs.py::test_m2_compile_120_rules_ast_and_no_v1_passthrough PASSED [ 50%]
+../tests/test_outputs.py::test_m3_crash_resumable_backfill_and_16_parallel_live_scoring PASSED [ 66%]
+../tests/test_outputs.py::test_m4_shadow_diff_25k_zero_drift_and_live_p95_under_60ms PASSED [ 83%]
+../tests/test_outputs.py::test_m4_cutover_gate_409_then_200_and_v1_rollback_with_append_only_audit PASSED [100%]
+
+============================== 6 passed in 27.80s ==============================
